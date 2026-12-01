@@ -58,11 +58,9 @@ fn demo_shared(paused: bool) -> Arc<SharedFx> {
     }
 
     let playhead = 0.62_f32;
-    let env_at = dsp::envelope_from_points(playhead, &pts);
 
     Arc::new(SharedFx {
         points: Arc::new(Mutex::new(pts)),
-        gr_db: Arc::new(AtomicF32::new(-dsp::MAX_DEPTH_DB * env_at)),
         beat_phase: Arc::new(AtomicF32::new(playhead)),
         wave: Arc::new(Mutex::new(wave)),
         playing: Arc::new(AtomicBool::new(!paused)),

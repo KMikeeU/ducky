@@ -1,11 +1,11 @@
 //! The egui editor: a dark, minimal UI with big knobs (Attack, Mix) and small knobs
 //! (Recovery, Delay), an in/out waveform
-//! display, a live ducking-curve graph with a playhead, and a GR meter.
+//! display, and a live ducking-curve graph with a playhead.
 //!
 //! `apply_visuals` and `draw_frame` are public so the headless renderer in
 //! `examples/screenshot.rs` can draw the exact same UI without a window.
 
-use crate::dsp::{self, MAX_DEPTH_DB};
+use crate::dsp;
 use crate::{
     DuckyParams, SharedFx, DEFAULT_ATTACK, DEFAULT_DELAY, DEFAULT_RECOVERY, EDITOR_H, EDITOR_W,
 };
@@ -145,8 +145,6 @@ pub fn draw_frame(
                 // to fill the remaining width and to end level with the knob column.
                 ui.vertical(|ui| {
                     curve_panel(ui, shared, panel_w, k(546.0), k);
-                    ui.add_space(k(10.0));
-                    gr_meter(ui, shared, panel_w, k);
                 });
             });
         });
@@ -168,11 +166,6 @@ fn header(
                 .font(egui::FontId::proportional(k(24.0 * FONT_SCALE)))
                 .strong()
                 .color(TEXT),
-        );
-        ui.label(
-            egui::RichText::new("\u{00b7}") // middle dot
-                .font(egui::FontId::proportional(k(24.0 * FONT_SCALE)))
-                .color(ACCENT),
         );
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -354,8 +347,7 @@ fn knob(
     response
 }
 
-// The graph plots GAIN in dB: 0 dB at the top, -MAX_DEPTH_DB at the bottom. Envelope
-// values are duck amounts (1.0 = full duck), so env maps to the bottom of the plot.
+// The graph plots the envelope directly: full duck at the bottom, no duck at the top.
 fn graph_to_screen(x: f32, env: f32, plot: egui::Rect) -> egui::Pos2 {
     egui::pos2(
         plot.left() + x * plot.width(),
@@ -386,9 +378,9 @@ fn curve_panel(
 
     let label_font = egui::FontId::proportional(k(9.0 * FONT_SCALE));
     let plot = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + k(46.0), rect.top() + k(10.0)),
+        egui::pos2(rect.left() + k(10.0), rect.top() + k(10.0)),
         egui::vec2(
-            rect.width() - k(46.0) - k(10.0),
+            rect.width() - k(10.0) - k(10.0),
             rect.height() - k(10.0) - k(24.0),
         ),
     );
@@ -421,41 +413,11 @@ fn curve_panel(
             egui::Stroke::new(1.0_f32, ACCENT.linear_multiply(0.5)),
         ));
     }
-    painter.text(
-        egui::pos2(plot.left() + k(2.0), rect.top() + k(6.0)),
-        egui::Align2::LEFT_TOP,
-        "IN",
-        label_font.clone(),
-        IN_WAVE.linear_multiply(0.7),
-    );
-    painter.text(
-        egui::pos2(rect.right() - k(34.0), rect.top() + k(6.0)),
-        egui::Align2::LEFT_TOP,
-        "OUT",
-        label_font.clone(),
-        ACCENT.linear_multiply(0.7),
-    );
     if !shared.playing.load(Ordering::Relaxed) {
         painter.text(
             egui::pos2(rect.right() - k(8.0), rect.bottom() - k(6.0)),
             egui::Align2::RIGHT_BOTTOM,
             "paused",
-            label_font.clone(),
-            DIM,
-        );
-    }
-
-    // dB grid lines with labels (0 dB at the top, -24 dB at the bottom).
-    for db in [0.0f32, -6.0, -12.0, -18.0, -24.0] {
-        let y = plot.top() + (-db / MAX_DEPTH_DB) * plot.height();
-        painter.line_segment(
-            [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
-            egui::Stroke::new(1.0_f32, TRACK.linear_multiply(0.55)),
-        );
-        painter.text(
-            egui::pos2(rect.left() + k(5.0), y),
-            egui::Align2::LEFT_CENTER,
-            format!("{db:.0}"),
             label_font.clone(),
             DIM,
         );
@@ -491,56 +453,5 @@ fn curve_panel(
         egui::Stroke::new(1.5_f32, TEXT.linear_multiply(0.55)),
     );
 
-    painter.text(
-        egui::pos2(plot.left(), rect.bottom() - k(17.0)),
-        egui::Align2::LEFT_TOP,
-        "one cycle",
-        label_font.clone(),
-        DIM,
-    );
-    painter.text(
-        egui::pos2(plot.right(), rect.bottom() - k(17.0)),
-        egui::Align2::RIGHT_TOP,
-        "gain (dB)",
-        label_font,
-        DIM,
-    );
 }
 
-/// Horizontal gain-reduction meter driven by the value shared from the audio thread.
-fn gr_meter(ui: &mut egui::Ui, shared: &Arc<SharedFx>, width: f32, k: impl Fn(f32) -> f32) {
-    let height = k(24.0);
-    let (rect, _response) =
-        ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    let painter = ui.painter();
-
-    painter.text(
-        egui::pos2(rect.left(), rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        "GR",
-        egui::FontId::proportional(k(10.0 * FONT_SCALE)),
-        DIM,
-    );
-
-    let bar = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + k(22.0), rect.center().y - k(5.0)),
-        egui::vec2(width - k(22.0) - k(62.0), k(10.0)),
-    );
-    let gr = shared.gr_db.load(Ordering::Relaxed);
-    let frac = (-gr / MAX_DEPTH_DB).clamp(0.0, 1.0);
-
-    painter.rect_filled(bar, k(5.0), TRACK);
-    if frac > 0.001 {
-        let fill_rect =
-            egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * frac, bar.height()));
-        painter.rect_filled(fill_rect, k(5.0), ACCENT);
-    }
-
-    painter.text(
-        egui::pos2(rect.right(), rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        format!("{gr:.1} dB"),
-        egui::FontId::proportional(k(12.0 * FONT_SCALE)),
-        if frac > 0.01 { ACCENT } else { DIM },
-    );
-}

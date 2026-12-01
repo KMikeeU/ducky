@@ -119,7 +119,7 @@ fn clap_host_smoke_test() {
         assert!((plugin.init.unwrap())(plugin_ptr));
 
         // Params: Attack [0,1] def 0.65, Mix [0,1] def 1.0, Rate [-3,3] def 0, Recovery [0,1] def 1.0,
-        // Delay [0,1] def 0.1.
+        // Delay [0,1] def 0.16.
         let params_ptr = (plugin.get_extension.unwrap())(plugin_ptr, CLAP_EXT_PARAMS.as_ptr())
             as *const clap_plugin_params;
         assert!(!params_ptr.is_null(), "clap.params extension not found");
@@ -152,7 +152,7 @@ fn clap_host_smoke_test() {
         assert!((defaults[1] - 1.0).abs() < 1e-6, "mix default = {}", defaults[1]);
         assert!((defaults[2] - 3.0).abs() < 1e-6, "rate default = {}", defaults[2]);
         assert!((defaults[3] - 1.0).abs() < 1e-6, "recovery default = {}", defaults[3]);
-        assert!((defaults[4] - 0.1).abs() < 1e-6, "delay default = {}", defaults[4]);
+        assert!((defaults[4] - 0.16).abs() < 1e-6, "delay default = {}", defaults[4]);
 
         // Activate at 44.1 kHz with a large enough max block to cover a whole beat.
         let sample_rate = 44_100.0f64;

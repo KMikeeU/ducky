@@ -32,6 +32,11 @@ const MAX_RECOVERY_SPAN: f32 = 0.40;
 /// Minimum span of the recovery ramp: 0 (at `recovery` = 1 the ramp is instantaneous;
 /// the point-sampled curve and the ~2 ms gain smoother keep it click-free).
 const MIN_RECOVERY_SPAN: f32 = 0.0;
+/// Minimum span of the attack slope: tiny but non-zero, so at `attack` = 0 the fall is
+/// effectively instantaneous while env(0) stays exactly 1.0 (no discontinuity).
+const MIN_ATTACK_SPAN: f32 = 0.001;
+/// Maximum span of the attack slope, as a fraction of the cycle.
+const MAX_ATTACK_SPAN: f32 = 0.30;
 
 fn smoothstep(u: f32) -> f32 {
     let u = u.clamp(0.0, 1.0);
@@ -41,11 +46,12 @@ fn smoothstep(u: f32) -> f32 {
 /// The default envelope at cycle position `t` (in `[0, 1)`).
 ///
 /// - `delay` (0..1): width of the flat duck peak at the very start of the cycle (the
-///   first point) — high values dwell longer at full duck before the attack slope,
-///   up to ~0.9 of the cycle. The peak is capped so it never overlaps the attack
-///   slope or recovery ramp.
+///   first point) — 0 means no flat peak, high values dwell longer at full duck before
+///   the attack slope, up to ~0.9 of the cycle. The peak is capped so it never
+///   overlaps the attack slope or recovery ramp.
 /// - `attack` (0..1): how late the attack slope after the peak reaches — high values
-///   give a long, gradual slope that ends later in the cycle, low values a sharp one.
+///   give a long, gradual slope that ends later in the cycle, 0 is effectively
+///   instantaneous (a tiny but non-zero span, so env(0) stays exactly 1.0).
 /// - `recovery` (0..1): how late the recovery ramp at the very end of the cycle starts,
 ///   where the envelope climbs back to the duck peak — high values give a short ramp
 ///   (down to instantaneous at 1.0), low values a long, gradual one. Independent of
@@ -58,14 +64,15 @@ pub fn envelope(t: f32, delay: f32, attack: f32, recovery: f32) -> f32 {
     let r = recovery.clamp(0.0, 1.0);
     let t = t - t.floor();
 
-    let fall_span = 0.10 + 0.20 * a; // attack slope after the peak: 0.10 .. 0.30 (later at high attack)
+    // Attack slope after the peak: ~0 .. 0.30 (later at high attack, tiny at attack = 0).
+    let fall_span = MIN_ATTACK_SPAN + (MAX_ATTACK_SPAN - MIN_ATTACK_SPAN) * a;
     // Recovery ramp at the end of the cycle. At rec_span == 0 the `else` branch is
     // unreachable (t < 1 always), so no div-by-zero.
     let rec_span = MAX_RECOVERY_SPAN - (MAX_RECOVERY_SPAN - MIN_RECOVERY_SPAN) * r;
-    // Flat peak at the cycle start: 0.06 .. 0.90, capped so hold_w + fall_span + rec_span
-    // <= 1 always (the zero region may be empty at the extremes, but the branches stay
-    // continuous).
-    let hold_w = (0.06 + 0.84 * d).min(1.0 - fall_span - rec_span);
+    // Flat peak at the cycle start: 0 .. 0.90 (delay = 0 means no flat peak at all),
+    // capped so hold_w + fall_span + rec_span <= 1 always (the zero region may be empty
+    // at the extremes, but the branches stay continuous).
+    let hold_w = (0.90 * d).min(1.0 - fall_span - rec_span);
 
     if t < hold_w {
         1.0 // duck peak (the first point)
@@ -172,7 +179,10 @@ mod tests {
             for a in [0.0, 0.65, 1.0] {
                 for r in [0.0, 0.8, 1.0] {
                     assert!((envelope(1.0, d, a, r) - envelope(0.0, d, a, r)).abs() < 1e-6);
-                    if r < 1.0 {
+                    // At attack = 0 the fall is near-instantaneous (span 0.001), so the
+                    // envelope legitimately moves fast right after t = 0; only check the
+                    // fine-grained continuity when the attack span is wider than the probe.
+                    if r < 1.0 && a > 0.0 {
                         let just_before = envelope(1.0 - 1e-4, d, a, r);
                         let just_after = envelope(1e-4, d, a, r);
                         assert!(
@@ -255,6 +265,10 @@ mod tests {
         // attack/recovery spans allow it...
         assert_eq!(envelope(0.5, 1.0, 0.0, 1.0), 1.0);
         assert_eq!(envelope(0.8, 1.0, 0.0, 1.0), 1.0);
+        // ...and delay = 0 goes all the way down: no flat peak, the slope starts at t = 0
+        // (the envelope is still exactly 1.0 at t = 0 itself).
+        assert!(envelope(0.05, 0.0, 0.0, 1.0) < 1.0);
+        assert_eq!(envelope(0.0, 0.0, 0.0, 1.0), 1.0);
         // ...but the peak is capped so it never overlaps the attack slope / recovery
         // ramp: at the extreme corner the envelope stays periodic and continuous.
         for r in [0.0, 0.8, 1.0] {
@@ -271,7 +285,7 @@ mod tests {
         // higher attack value (longer, later slope) has fallen less far.
         assert!(envelope(0.25, 0.1, 1.0, 0.8) > envelope(0.25, 0.1, 0.0, 0.8));
         // ...and the attack value never changes the flat peak before the slope.
-        assert_eq!(envelope(0.1, 0.1, 1.0, 0.8), envelope(0.1, 0.1, 0.0, 0.8));
+        assert_eq!(envelope(0.05, 0.1, 1.0, 0.8), envelope(0.05, 0.1, 0.0, 0.8));
     }
 
     #[test]

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 /// Default value of the delay parameter: the flat duck peak at the cycle start is
 /// moderately wide by default (hold width ~0.14 of the cycle).
-pub const DEFAULT_DELAY: f32 = 0.1;
+pub const DEFAULT_DELAY: f32 = 0.16;
 
 /// Default value of the attack parameter. Fairly high so the default duck is narrow,
 /// but the envelope is always smooth (smoothstep interpolation + a ~2 ms gain
@@ -78,10 +78,9 @@ impl WaveRing {
 
 /// State shared between the audio thread and the editor.
 pub struct SharedFx {
-    /// The editable ducking curve: sorted `(x, y)` points, `x` in `[0, 1)` across one cycle.
+    /// The ducking curve shown in the editor: sorted `(x, y)` points, `x` in `[0, 1)`
+    /// across one cycle.
     pub points: Arc<Mutex<Vec<(f32, f32)>>>,
-    /// Current gain reduction in dB (0 ..= -MAX_DEPTH_DB), for the meter.
-    pub gr_db: Arc<AtomicF32>,
     /// Current position in the cycle, for the playhead.
     pub beat_phase: Arc<AtomicF32>,
     /// Recent in/out waveform.
@@ -159,7 +158,6 @@ impl Default for Ducky {
                     DEFAULT_ATTACK,
                     DEFAULT_RECOVERY,
                 ))),
-                gr_db: Arc::new(AtomicF32::new(0.0)),
                 beat_phase: Arc::new(AtomicF32::new(0.0)),
                 wave: Arc::new(Mutex::new(WaveRing::new())),
                 playing: Arc::new(AtomicBool::new(false)),
@@ -343,9 +341,6 @@ impl Plugin for Ducky {
             let g = self.gain_state;
 
             if visuals {
-                self.shared
-                    .gr_db
-                    .store(-dsp::MAX_DEPTH_DB * env, Ordering::Relaxed);
                 self.shared.beat_phase.store(t, Ordering::Relaxed);
             }
 
