@@ -1,4 +1,5 @@
-//! The egui editor: a dark, minimal UI with two knobs (Curve, Mix), an in/out waveform
+//! The egui editor: a dark, minimal UI with big knobs (Attack, Mix) and small knobs
+//! (Recovery, Delay), an in/out waveform
 //! display, a live ducking-curve graph with a playhead, and a GR meter. Toggling PRO at
 //! the top makes the graph editable: double-click empty space to add a point,
 //! double-click a point to remove it, drag points to move them.
@@ -7,7 +8,9 @@
 //! `examples/screenshot.rs` can draw the exact same UI without a window.
 
 use crate::dsp::{self, MAX_DEPTH_DB, MAX_POINTS};
-use crate::{DuckyParams, SharedFx, DEFAULT_CURVE, DEFAULT_RECOVERY, EDITOR_H, EDITOR_W};
+use crate::{
+    DuckyParams, SharedFx, DEFAULT_ATTACK, DEFAULT_DELAY, DEFAULT_RECOVERY, EDITOR_H, EDITOR_W,
+};
 use nih_plug::prelude::*;
 use nih_plug_egui::{create_egui_editor, egui};
 use std::f32::consts::PI;
@@ -34,7 +37,8 @@ pub struct UiState {
     /// True once the user has manually edited the curve points. Until then, pro mode keeps
     /// the curve collapsed to two envelope points (peak + release).
     pub custom_points: bool,
-    last_curve: f32,
+    last_delay: f32,
+    last_attack: f32,
     last_recovery: f32,
 }
 
@@ -44,7 +48,8 @@ impl UiState {
             pro,
             drag_point: None,
             custom_points: false,
-            last_curve: f32::NAN,
+            last_delay: f32::NAN,
+            last_attack: f32::NAN,
             last_recovery: f32::NAN,
         }
     }
@@ -87,12 +92,17 @@ pub fn draw_frame(
     shared: &Arc<SharedFx>,
     ui_state: &mut UiState,
 ) {
-    // Turning the Curve or Recovery knob regenerates the dense default point set on the
-    // audio thread; mirror that here so pro mode collapses it back to two envelope points.
-    let curve_now = params.curve.value();
+    // Turning the Delay, Attack or Recovery knob regenerates the dense default point set
+    // on the audio thread; mirror that here so pro mode collapses it back to two points.
+    let delay_now = params.delay.value();
+    let attack_now = params.curve.value();
     let recovery_now = params.recovery.value();
-    if curve_now != ui_state.last_curve || recovery_now != ui_state.last_recovery {
-        ui_state.last_curve = curve_now;
+    if delay_now != ui_state.last_delay
+        || attack_now != ui_state.last_attack
+        || recovery_now != ui_state.last_recovery
+    {
+        ui_state.last_delay = delay_now;
+        ui_state.last_attack = attack_now;
         ui_state.last_recovery = recovery_now;
         ui_state.custom_points = false;
     }
@@ -135,7 +145,7 @@ pub fn draw_frame(
                     ui.horizontal(|ui| {
                         ui.add_space(k(9.0));
                         ui.vertical(|ui| {
-                            knob(ui, Some((&params.curve, setter)), DEFAULT_CURVE, k(100.0), "CURVE", k);
+                            knob(ui, Some((&params.curve, setter)), DEFAULT_ATTACK, k(100.0), "ATTACK", k);
                         });
                     });
                     ui.add_space(k(12.0));
@@ -147,8 +157,8 @@ pub fn draw_frame(
                     });
                     ui.add_space(k(14.0));
 
-                    // Small knobs: the first is the recovery steepness, the other three
-                    // are disabled placeholders for now. Each knob (rect + label + value)
+                    // Small knobs: recovery steepness and delay (peak width), then two
+                    // disabled placeholders for now. Each knob (rect + label + value)
                     // gets its own vertical so they don't spread side by side.
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
@@ -156,7 +166,7 @@ pub fn draw_frame(
                         });
                         ui.add_space(k(10.0));
                         ui.vertical(|ui| {
-                            knob(ui, None, 0.0, k(54.0), "\u{00b7}\u{00b7}\u{00b7}", k);
+                            knob(ui, Some((&params.delay, setter)), DEFAULT_DELAY, k(54.0), "DELAY", k);
                         });
                     });
                     ui.add_space(k(8.0));

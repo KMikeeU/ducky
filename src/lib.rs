@@ -1,8 +1,8 @@
 //! Ducky — a CLAP ducking plugin like Kickstart, but driven by an internal
 //! tempo-synced envelope instead of a sidechain. The envelope is an editable
-//! point curve (see the editor's pro mode); the `curve` parameter regenerates
-//! the default shape, `mix` is the dry/wet control and `rate` sets the cycle
-//! length in beats (2^exp).
+//! point curve (see the editor's pro mode); `delay`, `attack` and `recovery`
+//! regenerate the default duck shape, `mix` is the dry/wet control and `rate`
+//! sets the cycle length in beats (2^exp).
 
 pub mod dsp;
 pub mod editor;
@@ -11,12 +11,16 @@ use nih_plug::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Default value of the curve parameter. Fairly high so the default duck is narrow,
+/// Default value of the delay parameter: the flat duck peak at the cycle start is
+/// moderately wide by default.
+pub const DEFAULT_DELAY: f32 = 0.35;
+
+/// Default value of the attack parameter. Fairly high so the default duck is narrow,
 /// but the envelope is always smooth (smoothstep interpolation + a ~2 ms gain
 /// smoother), so it never pops.
-pub const DEFAULT_CURVE: f32 = 0.65;
+pub const DEFAULT_ATTACK: f32 = 0.65;
 
-/// Default value of the recovery parameter: sharp recovery by default.
+/// Default value of the recovery parameter: sharp end-of-cycle recovery ramp by default.
 pub const DEFAULT_RECOVERY: f32 = 0.8;
 
 /// The editor's design size in logical pixels. `draw_frame` scales the whole UI via
@@ -101,7 +105,8 @@ pub struct Ducky {
     gain_state: f32,
     gain_coeff: f32,
     /// Last seen plain parameter values, to detect changes and regenerate default points.
-    last_curve: f32,
+    last_delay: f32,
+    last_attack: f32,
     last_recovery: f32,
     /// Next envelope phase at which to record a waveform sample (fixed 1/WAVE_CAP grid,
     /// reset to 0 at each cycle wrap so the first sample of every cycle is at phase 0).
@@ -115,7 +120,8 @@ pub struct DuckyParams {
     #[persist = "editor-state"]
     pub editor_state: Arc<nih_plug_egui::EguiState>,
 
-    /// Regenerates the default curve: 0% = smooth full-cycle pump, 100% = narrow gate-like duck.
+    /// Slope of the attack after the duck peak at the cycle start: 0% = gradual,
+    /// 100% = sharp, narrow duck. (Param id stays "curve" for saved host sessions.)
     #[id = "curve"]
     pub curve: FloatParam,
 
@@ -127,10 +133,16 @@ pub struct DuckyParams {
     #[id = "rate"]
     pub rate: IntParam,
 
-    /// Steepness of the recovery fall after the duck. Independent of `curve`.
-    /// High = sharp recovery (gain snaps back quickly), low = gradual.
+    /// Steepness of the recovery ramp at the end of each cycle, where the envelope
+    /// climbs back to the duck peak. Independent of `delay` and `curve`.
+    /// High = sharp recovery, low = gradual.
     #[id = "recovery"]
     pub recovery: FloatParam,
+
+    /// Width of the flat duck peak at the very start of each cycle (the first curve
+    /// point). High = the envelope dwells longer at full duck before the attack slope.
+    #[id = "delay"]
+    pub delay: FloatParam,
 }
 
 impl Default for Ducky {
@@ -139,7 +151,8 @@ impl Default for Ducky {
             params: Arc::new(DuckyParams::default()),
             shared: Arc::new(SharedFx {
                 points: Arc::new(Mutex::new(dsp::default_points(
-                    DEFAULT_CURVE,
+                    DEFAULT_DELAY,
+                    DEFAULT_ATTACK,
                     DEFAULT_RECOVERY,
                 ))),
                 gr_db: Arc::new(AtomicF32::new(0.0)),
@@ -152,7 +165,8 @@ impl Default for Ducky {
             cycle_pos: 0.0,
             gain_state: 1.0,
             gain_coeff: 0.01,
-            last_curve: f32::NAN,
+            last_delay: f32::NAN,
+            last_attack: f32::NAN,
             last_recovery: f32::NAN,
             wave_next_x: 0.0,
             wave_cycle: 0.0,
@@ -168,8 +182,8 @@ impl Default for DuckyParams {
             editor_state: nih_plug_egui::EguiState::from_size(EDITOR_W, EDITOR_H),
 
             curve: FloatParam::new(
-                "Curve",
-                DEFAULT_CURVE,
+                "Attack",
+                DEFAULT_ATTACK,
                 FloatRange::Linear { min: 0.0, max: 1.0 },
             )
             .with_smoother(SmoothingStyle::Linear(20.0))
@@ -189,6 +203,16 @@ impl Default for DuckyParams {
             recovery: FloatParam::new(
                 "Recovery",
                 DEFAULT_RECOVERY,
+                FloatRange::Linear { min: 0.0, max: 1.0 },
+            )
+            .with_smoother(SmoothingStyle::Linear(20.0))
+            .with_unit("%")
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            delay: FloatParam::new(
+                "Delay",
+                DEFAULT_DELAY,
                 FloatRange::Linear { min: 0.0, max: 1.0 },
             )
             .with_smoother(SmoothingStyle::Linear(20.0))
@@ -274,15 +298,21 @@ impl Plugin for Ducky {
             }
         }
 
-        // A change to the curve or recovery parameters regenerates the default point set.
-        // (Editing points directly in the editor's pro mode does not touch the parameters.)
-        let curve_plain = self.params.curve.value();
+        // A change to the delay, attack or recovery parameters regenerates the default
+        // point set. (Editing points directly in the editor's pro mode does not touch
+        // the parameters.)
+        let delay_plain = self.params.delay.value();
+        let attack_plain = self.params.curve.value();
         let recovery_plain = self.params.recovery.value();
-        if curve_plain != self.last_curve || recovery_plain != self.last_recovery {
-            self.last_curve = curve_plain;
+        if delay_plain != self.last_delay
+            || attack_plain != self.last_attack
+            || recovery_plain != self.last_recovery
+        {
+            self.last_delay = delay_plain;
+            self.last_attack = attack_plain;
             self.last_recovery = recovery_plain;
             *self.shared.points.lock().unwrap() =
-                dsp::default_points(curve_plain, recovery_plain);
+                dsp::default_points(delay_plain, attack_plain, recovery_plain);
         }
 
         // Copy the points to a stack array so the audio loop never locks.

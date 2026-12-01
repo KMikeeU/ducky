@@ -6,10 +6,11 @@
 //! cycle and interpolated periodically with a smoothstep curve, so it is always
 //! continuous — no pops at the cycle boundary.
 //!
-//! The default envelope is asymmetric: a duck peak at the cycle start, a hold whose
-//! width is set by `curve`, then a recovery fall whose steepness is set by `recovery`
-//! (sharp by default, independent of the duck curve), then silence until a short
-//! smooth attack ramp at the very end of the cycle (keeps the envelope periodic).
+//! The default envelope is asymmetric: a flat duck peak at the cycle start whose width
+//! is set by `delay` (the first point), an attack fall whose steepness is set by
+//! `attack` (sharp by default), then silence until a smooth recovery ramp at the very
+//! end of the cycle whose steepness is set by `recovery` (independent of the other
+//! two). The end ramp climbs back to the peak so the envelope is periodic.
 
 /// Maximum gain reduction applied at the peak of the duck, in dB.
 pub const MAX_DEPTH_DB: f32 = 24.0;
@@ -24,9 +25,12 @@ pub const MAX_POINTS: usize = 128;
 /// default recovery/attack edges are represented within a few percent.
 const DEFAULT_POINT_SAMPLES: usize = 96;
 
-/// Length of the fixed smooth attack ramp at the end of each cycle, as a fraction of the
-/// cycle. Keeps the envelope periodic: env(1-) == env(0) == 1, so no pop at the boundary.
-const ATTACK_SPAN: f32 = 0.05;
+/// Maximum span of the smooth recovery ramp at the end of each cycle, as a fraction of
+/// the cycle. The ramp climbs back to the peak so the envelope is periodic:
+/// env(1-) == env(0) == 1, so no pop at the boundary.
+const MAX_RECOVERY_SPAN: f32 = 0.40;
+/// Minimum span of the recovery ramp (at `recovery` = 1, the sharpest setting).
+const MIN_RECOVERY_SPAN: f32 = 0.08;
 
 fn smoothstep(u: f32) -> f32 {
     let u = u.clamp(0.0, 1.0);
@@ -35,38 +39,45 @@ fn smoothstep(u: f32) -> f32 {
 
 /// The default envelope at cycle position `t` (in `[0, 1)`).
 ///
-/// - `curve` (0..1): width of the duck hold — high values give a narrow, sharp duck.
-/// - `recovery` (0..1): steepness of the recovery fall after the duck — high values are
-///   sharp (the gain snaps back quickly), low values are gradual. Independent of `curve`.
+/// - `delay` (0..1): width of the flat duck peak at the very start of the cycle (the
+///   first point) — high values dwell longer at full duck before the attack slope.
+/// - `attack` (0..1): steepness of the attack slope after the peak — high values are
+///   sharp (narrow duck), low values gradual.
+/// - `recovery` (0..1): steepness of the recovery ramp at the very end of the cycle,
+///   where the envelope climbs back to the duck peak — high values are sharp, low values are
+///   gradual. Independent of `delay` and `attack`.
 ///
 /// Returns a value in `[0, 1]`: `1.0` is a full duck.
-pub fn envelope(t: f32, curve: f32, recovery: f32) -> f32 {
-    let c = curve.clamp(0.0, 1.0);
+pub fn envelope(t: f32, delay: f32, attack: f32, recovery: f32) -> f32 {
+    let d = delay.clamp(0.0, 1.0);
+    let a = attack.clamp(0.0, 1.0);
     let r = recovery.clamp(0.0, 1.0);
     let t = t - t.floor();
 
-    let duck_w = 0.30 - 0.24 * c; // hold width: 0.30 .. 0.06
-    let rec_span = 0.50 - 0.42 * r; // recovery span: 0.50 .. 0.08
+    let hold_w = 0.06 + 0.24 * d; // flat peak at the cycle start: 0.06 .. 0.30
+    let fall_span = 0.30 - 0.20 * a; // attack slope after the peak: 0.30 .. 0.10
+    // Recovery ramp at the end of the cycle: hold_w + fall_span + rec_span <= 1 always.
+    let rec_span = MAX_RECOVERY_SPAN - (MAX_RECOVERY_SPAN - MIN_RECOVERY_SPAN) * r;
 
-    if t < duck_w {
-        1.0 // duck hold
-    } else if t < duck_w + rec_span {
-        // recovery fall: sharp when rec_span is small
-        1.0 - smoothstep((t - duck_w) / rec_span)
-    } else if t < 1.0 - ATTACK_SPAN {
+    if t < hold_w {
+        1.0 // duck peak (the first point)
+    } else if t < hold_w + fall_span {
+        // attack slope: sharp when fall_span is small
+        1.0 - smoothstep((t - hold_w) / fall_span)
+    } else if t < 1.0 - rec_span {
         0.0 // fully recovered
     } else {
-        // smooth attack ramp back to the peak, ending exactly at t = 1
-        smoothstep((t - (1.0 - ATTACK_SPAN)) / ATTACK_SPAN)
+        // smooth recovery ramp back to the peak, ending exactly at t = 1
+        smoothstep((t - (1.0 - rec_span)) / rec_span)
     }
 }
 
 /// Sample the default envelope into `DEFAULT_POINT_SAMPLES` control points.
-pub fn default_points(curve: f32, recovery: f32) -> Vec<(f32, f32)> {
+pub fn default_points(delay: f32, attack: f32, recovery: f32) -> Vec<(f32, f32)> {
     (0..DEFAULT_POINT_SAMPLES)
         .map(|i| {
             let t = i as f32 / DEFAULT_POINT_SAMPLES as f32;
-            (t, envelope(t, curve, recovery))
+            (t, envelope(t, delay, attack, recovery))
         })
         .collect()
 }
@@ -132,60 +143,106 @@ mod tests {
 
     #[test]
     fn full_duck_at_cycle_start() {
-        for c in [0.0, 0.65, 1.0] {
-            for r in [0.0, 0.8, 1.0] {
-                assert!((envelope(0.0, c, r) - 1.0).abs() < 1e-6, "curve {c} recovery {r}");
+        for d in [0.0, 0.35, 1.0] {
+            for a in [0.0, 0.65, 1.0] {
+                for r in [0.0, 0.8, 1.0] {
+                    assert!(
+                        (envelope(0.0, d, a, r) - 1.0).abs() < 1e-6,
+                        "delay {d} attack {a} recovery {r}"
+                    );
+                }
             }
         }
     }
 
     #[test]
     fn envelope_is_periodic_and_smooth() {
-        // No discontinuity at the cycle boundary: the attack ramp ends exactly at t = 1.
-        for c in [0.0, 0.65, 1.0] {
-            for r in [0.0, 0.8, 1.0] {
-                assert!((envelope(1.0, c, r) - envelope(0.0, c, r)).abs() < 1e-6);
-                let just_before = envelope(1.0 - 1e-4, c, r);
-                let just_after = envelope(1e-4, c, r);
-                assert!(
-                    (just_before - just_after).abs() < 0.01,
-                    "curve {c} recovery {r}: {just_before} vs {just_after}"
-                );
+        // No discontinuity at the cycle boundary: the recovery ramp ends exactly at t = 1.
+        for d in [0.0, 0.35, 1.0] {
+            for a in [0.0, 0.65, 1.0] {
+                for r in [0.0, 0.8, 1.0] {
+                    assert!((envelope(1.0, d, a, r) - envelope(0.0, d, a, r)).abs() < 1e-6);
+                    let just_before = envelope(1.0 - 1e-4, d, a, r);
+                    let just_after = envelope(1e-4, d, a, r);
+                    assert!(
+                        (just_before - just_after).abs() < 0.01,
+                        "delay {d} attack {a} recovery {r}: {just_before} vs {just_after}"
+                    );
+                }
             }
         }
     }
 
     #[test]
     fn envelope_is_asymmetric() {
-        // The hold is flat at 1.0 right after the cycle start, but the cycle end only
-        // reaches 1.0 via the smooth attack ramp — the curve is not a symmetric bump.
-        let c = 0.65;
+        // The peak is flat at 1.0 right after the cycle start, but the cycle end only
+        // reaches 1.0 via the smooth recovery ramp — the curve is not a symmetric bump.
+        let d = 0.35;
+        let a = 0.65;
         let r = 0.8;
-        assert_eq!(envelope(0.05, c, r), 1.0); // still in the hold
-        assert!(envelope(0.95, c, r) < 1.0); // mid attack ramp
-        assert!(envelope(0.5, c, r) < envelope(0.05, c, r));
+        assert_eq!(envelope(0.05, d, a, r), 1.0); // still at the peak
+        assert!(envelope(0.95, d, a, r) < 1.0); // mid recovery ramp
+        assert!(envelope(0.5, d, a, r) < envelope(0.05, d, a, r));
     }
 
     #[test]
-    fn recovery_is_independent_of_curve_and_sharper_by_default() {
-        // At a fixed position inside the recovery region (t = 0.4 is past the hold for
-        // every curve value), a higher recovery value means the envelope has fallen
-        // further (sharper recovery), for any curve value.
-        for c in [0.0, 0.65, 1.0] {
-            assert!(
-                envelope(0.4, c, 0.9) < envelope(0.4, c, 0.1),
-                "curve {c}: {} vs {}",
-                envelope(0.4, c, 0.9),
-                envelope(0.4, c, 0.1)
+    fn recovery_controls_the_end_ramp_and_is_independent_of_delay_and_attack() {
+        // t = 0.9 sits inside the end-of-cycle recovery ramp for every delay/attack
+        // combination: a higher recovery value (sharper ramp) means the envelope is
+        // still low there, while a gradual ramp has already climbed back up.
+        for d in [0.0, 0.35, 1.0] {
+            for a in [0.0, 0.65, 1.0] {
+                assert!(
+                    envelope(0.9, d, a, 0.9) < envelope(0.9, d, a, 0.1),
+                    "delay {d} attack {a}: {} vs {}",
+                    envelope(0.9, d, a, 0.9),
+                    envelope(0.9, d, a, 0.1)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_does_not_change_the_beginning() {
+        // The duck peak and attack slope at the cycle start ignore `recovery`.
+        for d in [0.0, 0.35, 1.0] {
+            for a in [0.0, 0.65, 1.0] {
+                assert_eq!(
+                    envelope(0.1, d, a, 0.0),
+                    envelope(0.1, d, a, 1.0),
+                    "delay {d} attack {a}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn attack_and_delay_do_not_change_the_end() {
+        // The recovery ramp at the cycle end is shaped by `recovery` alone.
+        for r in [0.0, 0.8, 1.0] {
+            assert_eq!(
+                envelope(0.97, 0.0, 0.0, r),
+                envelope(0.97, 1.0, 1.0, r),
+                "recovery {r}"
             );
         }
     }
 
     #[test]
-    fn curve_controls_duck_width() {
-        // t = 0.1 is inside the hold for a low curve, but already recovering for a high one.
-        assert_eq!(envelope(0.1, 0.0, 0.8), 1.0);
-        assert!(envelope(0.1, 0.9, 0.8) < 1.0);
+    fn delay_controls_peak_width() {
+        // t = 0.1 is still on the flat peak for a high delay, but already on the attack
+        // slope for a low one.
+        assert_eq!(envelope(0.1, 1.0, 0.8, 0.8), 1.0);
+        assert!(envelope(0.1, 0.0, 0.8, 0.8) < 1.0);
+    }
+
+    #[test]
+    fn attack_controls_slope_steepness() {
+        // At a fixed position inside the attack slope (t = 0.25 with delay 0.5), a
+        // steeper attack has already fallen further.
+        assert!(envelope(0.25, 0.5, 1.0, 0.8) < envelope(0.25, 0.5, 0.0, 0.8));
+        // ...and a steeper attack never changes the flat peak before it.
+        assert_eq!(envelope(0.1, 0.5, 1.0, 0.8), envelope(0.1, 0.5, 0.0, 0.8));
     }
 
     #[test]
@@ -208,7 +265,7 @@ mod tests {
 
     #[test]
     fn points_are_continuous_across_the_wrap() {
-        let pts = default_points(0.9, 0.9);
+        let pts = default_points(0.9, 0.9, 0.9);
         let a = envelope_from_points(1.0 - 1e-4, &pts);
         let b = envelope_from_points(1e-4, &pts);
         assert!((a - b).abs() < 0.02, "{a} vs {b}");
@@ -216,15 +273,15 @@ mod tests {
 
     #[test]
     fn default_points_approximate_the_analytic_envelope() {
-        for (c, r) in [(0.0, 0.0), (0.65, 0.8), (1.0, 1.0)] {
-            let pts = default_points(c, r);
+        for (d, a, r) in [(0.0, 0.0, 0.0), (0.35, 0.65, 0.8), (1.0, 1.0, 1.0)] {
+            let pts = default_points(d, a, r);
             for i in 0..=100 {
                 let t = i as f32 / 100.0;
                 let approx = envelope_from_points(t, &pts);
-                let exact = envelope(t, c, r);
+                let exact = envelope(t, d, a, r);
                 assert!(
                     (approx - exact).abs() < 0.03,
-                    "curve {c} recovery {r} t {t}: {approx} vs {exact}"
+                    "delay {d} attack {a} recovery {r} t {t}: {approx} vs {exact}"
                 );
             }
         }

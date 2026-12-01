@@ -118,16 +118,17 @@ fn clap_host_smoke_test() {
         let plugin: &clap_plugin = &*plugin_ptr;
         assert!((plugin.init.unwrap())(plugin_ptr));
 
-        // Params: Curve [0,1] def 0.65, Mix [0,1] def 1.0, Rate [-3,3] def 0, Recovery [0,1] def 0.8.
+        // Params: Attack [0,1] def 0.65, Mix [0,1] def 1.0, Rate [-3,3] def 0, Recovery [0,1] def 0.8,
+        // Delay [0,1] def 0.35.
         let params_ptr = (plugin.get_extension.unwrap())(plugin_ptr, CLAP_EXT_PARAMS.as_ptr())
             as *const clap_plugin_params;
         assert!(!params_ptr.is_null(), "clap.params extension not found");
         let params = &*params_ptr;
-        assert_eq!((params.count.unwrap())(plugin_ptr), 4);
+        assert_eq!((params.count.unwrap())(plugin_ptr), 5);
         let mut names = Vec::new();
         let mut ranges = Vec::new();
         let mut defaults = Vec::new();
-        for idx in 0..4 {
+        for idx in 0..5 {
             let mut info: clap_param_info = std::mem::zeroed();
             assert!((params.get_info.unwrap())(plugin_ptr, idx, &mut info));
             names.push(cstr_to_string(info.name.as_ptr()));
@@ -138,7 +139,7 @@ fn clap_host_smoke_test() {
         }
         assert_eq!(
             names.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
-            ["Curve", "Mix", "Rate", "Recovery"]
+            ["Attack", "Mix", "Rate", "Recovery", "Delay"]
         );
         assert_eq!(ranges[0], (0.0, 1.0));
         assert_eq!(ranges[1], (0.0, 1.0));
@@ -146,10 +147,12 @@ fn clap_host_smoke_test() {
         // so Rate's plain range -3..=3 shows up as 0..6 with the default at 3.
         assert_eq!(ranges[2], (0.0, 6.0));
         assert_eq!(ranges[3], (0.0, 1.0));
-        assert!((defaults[0] - 0.65).abs() < 1e-6, "curve default = {}", defaults[0]);
+        assert_eq!(ranges[4], (0.0, 1.0));
+        assert!((defaults[0] - 0.65).abs() < 1e-6, "attack default = {}", defaults[0]);
         assert!((defaults[1] - 1.0).abs() < 1e-6, "mix default = {}", defaults[1]);
         assert!((defaults[2] - 3.0).abs() < 1e-6, "rate default = {}", defaults[2]);
         assert!((defaults[3] - 0.8).abs() < 1e-6, "recovery default = {}", defaults[3]);
+        assert!((defaults[4] - 0.35).abs() < 1e-6, "delay default = {}", defaults[4]);
 
         // Activate at 44.1 kHz with a large enough max block to cover a whole beat.
         let sample_rate = 44_100.0f64;
@@ -228,7 +231,7 @@ fn clap_host_smoke_test() {
         }
 
         // The duck peaks at -24 dB (gain ~0.0631) during the hold at the cycle start.
-        // The ~2 ms gain smoother plus the point-sampled attack ramp mean the very first
+        // The ~2 ms gain smoother plus the point-sampled envelope mean the very first
         // sample still lags slightly, so check the block minimum instead.
         let expected_peak = 10f32.powf(-24.0 / 20.0);
         let peak0 = out0.iter().cloned().fold(f32::INFINITY, f32::min);

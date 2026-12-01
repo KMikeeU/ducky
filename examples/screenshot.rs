@@ -41,9 +41,10 @@ impl GuiContext for StubGui {
 }
 
 fn demo_shared(paused: bool) -> Arc<SharedFx> {
-    let curve = ducky::DEFAULT_CURVE;
+    let delay = ducky::DEFAULT_DELAY;
+    let attack = ducky::DEFAULT_ATTACK;
     let recovery = ducky::DEFAULT_RECOVERY;
-    let pts = dsp::default_points(curve, recovery);
+    let pts = dsp::default_points(delay, attack, recovery);
 
     // Synthesize a plausible waveform spanning one full envelope cycle: a busy input
     // signal and its ducked output, each stored with its cycle phase.
