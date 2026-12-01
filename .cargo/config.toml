@@ -1,0 +1,3 @@
+[alias]
+# Builds the release library and copies it to Ducky.clap in the target directory.
+clap = "run --release --bin package"

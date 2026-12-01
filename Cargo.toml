@@ -1,0 +1,24 @@
+[package]
+name = "ducky"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "Ducky - a CLAP ducking plugin with a single curve control"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683", default-features = false }
+nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683" }
+
+[dev-dependencies]
+# Same clap-sys revision nih-plug is compiled against, so the ABI matches exactly.
+clap-sys = { git = "https://github.com/micahrj/clap-sys.git", rev = "25d7f53fdb6363ad63fbd80049cb7a42a97ac156" }
+# For the headless UI screenshot renderer (examples/screenshot.rs).
+png = "0.17"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
