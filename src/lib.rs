@@ -12,16 +12,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Default value of the delay parameter: the flat duck peak at the cycle start is
-/// moderately wide by default.
-pub const DEFAULT_DELAY: f32 = 0.35;
+/// moderately wide by default (hold width ~0.14 of the cycle).
+pub const DEFAULT_DELAY: f32 = 0.1;
 
 /// Default value of the attack parameter. Fairly high so the default duck is narrow,
 /// but the envelope is always smooth (smoothstep interpolation + a ~2 ms gain
 /// smoother), so it never pops.
 pub const DEFAULT_ATTACK: f32 = 0.65;
 
-/// Default value of the recovery parameter: sharp end-of-cycle recovery ramp by default.
-pub const DEFAULT_RECOVERY: f32 = 0.8;
+/// Default value of the recovery parameter: the max — the end-of-cycle ramp starts as
+/// late (shortest) as possible by default.
+pub const DEFAULT_RECOVERY: f32 = 1.0;
 
 /// The editor's design size in logical pixels. `draw_frame` scales the whole UI via
 /// `pixels_per_point` so this layout always fits the actual host window, even when the
@@ -120,8 +121,9 @@ pub struct DuckyParams {
     #[persist = "editor-state"]
     pub editor_state: Arc<nih_plug_egui::EguiState>,
 
-    /// Slope of the attack after the duck peak at the cycle start: 0% = gradual,
-    /// 100% = sharp, narrow duck. (Param id stays "curve" for saved host sessions.)
+    /// Slope of the attack after the duck peak at the cycle start: 0% = sharp and
+    /// early, 100% = a long, gradual slope reaching later in the cycle.
+    /// (Param id stays "curve" for saved host sessions.)
     #[id = "curve"]
     pub curve: FloatParam,
 
@@ -133,14 +135,16 @@ pub struct DuckyParams {
     #[id = "rate"]
     pub rate: IntParam,
 
-    /// Steepness of the recovery ramp at the end of each cycle, where the envelope
-    /// climbs back to the duck peak. Independent of `delay` and `curve`.
-    /// High = sharp recovery, low = gradual.
+    /// Where in the cycle the recovery ramp sits, at the end of each cycle where the
+    /// envelope climbs back to the duck peak. Independent of `delay` and `curve`.
+    /// High = the ramp starts later (shortest, down to instantaneous at 100%),
+    /// low = a long, gradual ramp starting earlier.
     #[id = "recovery"]
     pub recovery: FloatParam,
 
     /// Width of the flat duck peak at the very start of each cycle (the first curve
-    /// point). High = the envelope dwells longer at full duck before the attack slope.
+    /// point). High = the envelope dwells longer at full duck before the attack slope
+    /// (capped so it never overlaps the attack slope or recovery ramp).
     #[id = "delay"]
     pub delay: FloatParam,
 }
