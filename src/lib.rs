@@ -91,6 +91,12 @@ pub struct Ducky {
     sample_rate: f32,
     /// Position within the current cycle, in `[0, 1)`.
     phase: f32,
+    /// Unwrapped position in cycles (not wrapped to `[0, 1)`), kept in f64 and resynced
+    /// from the host's beat position every buffer. The cycle wrap is detected from this
+    /// (the integer part changes) rather than by comparing consecutive wrapped phases,
+    /// which misfires whenever the host-resynced phase lands a hair behind the accumulated
+    /// one and would restart the waveform grid mid-cycle.
+    cycle_pos: f64,
     /// One-pole smoothed gain, so point edits and curve changes never click.
     gain_state: f32,
     gain_coeff: f32,
@@ -100,8 +106,8 @@ pub struct Ducky {
     /// Next envelope phase at which to record a waveform sample (fixed 1/WAVE_CAP grid,
     /// reset to 0 at each cycle wrap so the first sample of every cycle is at phase 0).
     wave_next_x: f32,
-    /// Previous cycle phase, to detect the wrap.
-    wave_prev_t: f32,
+    /// The cycle (integer part of `cycle_pos`) the waveform grid was last reset for.
+    wave_cycle: f64,
 }
 
 #[derive(Params)]
@@ -143,12 +149,13 @@ impl Default for Ducky {
             }),
             sample_rate: 44_100.0,
             phase: 0.0,
+            cycle_pos: 0.0,
             gain_state: 1.0,
             gain_coeff: 0.01,
             last_curve: f32::NAN,
             last_recovery: f32::NAN,
             wave_next_x: 0.0,
-            wave_prev_t: 0.0,
+            wave_cycle: 0.0,
         }
     }
 }
@@ -239,9 +246,10 @@ impl Plugin for Ducky {
 
     fn reset(&mut self) {
         self.phase = 0.0;
+        self.cycle_pos = 0.0;
         self.gain_state = 1.0;
         self.wave_next_x = 0.0;
-        self.wave_prev_t = 0.0;
+        self.wave_cycle = 0.0;
     }
 
     fn process(
@@ -256,10 +264,13 @@ impl Plugin for Ducky {
         let cycle_beats = f32::exp2(self.params.rate.value() as f32);
         let samples_per_cycle = self.sample_rate as f64 * 60.0 / bpm * cycle_beats as f64;
 
-        // Lock the duck to the host's beat grid when the position is available.
+        // Lock the duck to the host's beat grid when the position is available. The
+        // unwrapped position is kept in f64 (the host's beat position is f64-exact), so
+        // the per-buffer resync can never lose precision the way an f32 phase would.
         if playing {
             if let Some(pos_beats) = transport.pos_beats() {
-                self.phase = (pos_beats as f32 / cycle_beats).fract();
+                self.cycle_pos = pos_beats / cycle_beats as f64;
+                self.phase = self.cycle_pos.fract() as f32;
             }
         }
 
@@ -317,10 +328,17 @@ impl Plugin for Ducky {
                 // Record the waveform on a fixed phase grid (one sample per 1/WAVE_CAP of
                 // the cycle), so one envelope cycle spans the full panel width and the
                 // first sample of each cycle sits exactly at phase 0 (the left edge).
-                if t < self.wave_prev_t {
+                // The wrap is detected from the unwrapped cycle position, not from a
+                // backward step in the wrapped phase: the phase is resynced from the
+                // host every buffer and can land slightly behind the accumulated value
+                // without a cycle actually wrapping, which would restart the grid
+                // mid-cycle and shift the displayed waveform. Each sample is stored
+                // with its true phase, so the display stays beat-aligned regardless.
+                let cycle = self.cycle_pos.floor();
+                if cycle != self.wave_cycle {
+                    self.wave_cycle = cycle;
                     self.wave_next_x = 0.0; // cycle wrapped
                 }
-                self.wave_prev_t = t;
                 let mut guard = 0;
                 while t >= self.wave_next_x && guard < WAVE_CAP {
                     let avg = in_sum / n_ch;
@@ -328,7 +346,7 @@ impl Plugin for Ducky {
                         .wave
                         .lock()
                         .unwrap()
-                        .push((self.wave_next_x, avg, avg * g));
+                        .push((t, avg, avg * g));
                     self.wave_next_x += 1.0 / WAVE_CAP as f32;
                     guard += 1;
                 }
@@ -338,10 +356,8 @@ impl Plugin for Ducky {
             }
 
             if playing {
-                self.phase += 1.0 / samples_per_cycle as f32;
-                if self.phase >= 1.0 {
-                    self.phase -= 1.0;
-                }
+                self.cycle_pos += 1.0 / samples_per_cycle;
+                self.phase = self.cycle_pos.fract() as f32;
             }
         }
 
