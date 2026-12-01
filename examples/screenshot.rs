@@ -3,13 +3,12 @@
 //! software rasterizer, and writes a PNG. Use this to visually check the UI:
 //!
 //!     cargo run --release --example screenshot            # -> screenshot.png
-//!     cargo run --release --example screenshot -- --pro   # -> screenshot_pro.png
 //!
 //! The demo state fed to the UI (waveform, playhead, GR) is synthesized so the displays
 //! look like they do mid-duck.
 
 use ducky::dsp;
-use ducky::editor::{self, UiState};
+use ducky::editor::{self};
 use ducky::{DuckyParams, SharedFx, WaveRing, EDITOR_H, EDITOR_W, WAVE_CAP};
 use nih_plug::prelude::*;
 use nih_plug_egui::egui;
@@ -72,7 +71,6 @@ fn demo_shared(paused: bool) -> Arc<SharedFx> {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let pro = args.iter().any(|a| a == "--pro");
     let paused = args.iter().any(|a| a == "--paused");
     // Optional window size override, e.g. `--size 456x430`, to simulate a host that
     // opens the plugin window smaller than the design size.
@@ -90,9 +88,7 @@ fn main() {
         .position(|a| a == "--out")
         .map(|i| args[i + 1].clone())
         .unwrap_or_else(|| {
-            let name = if pro {
-                "screenshot_pro.png"
-            } else if paused {
+            let name = if paused {
                 "screenshot_paused.png"
             } else {
                 "screenshot.png"
@@ -104,7 +100,6 @@ fn main() {
     let params = Arc::new(DuckyParams::default());
     let shared = demo_shared(paused);
     let gui = StubGui;
-    let mut ui_state = UiState::new(pro);
 
     let ctx = egui::Context::default();
     ctx.set_pixels_per_point(1.0);
@@ -123,7 +118,7 @@ fn main() {
         let out = ctx.run(input, |ctx| {
             editor::apply_visuals(ctx);
             let setter = ParamSetter::new(&gui);
-            editor::draw_frame(ctx, &params, &setter, &shared, &mut ui_state);
+            editor::draw_frame(ctx, &params, &setter, &shared);
         });
         full_output = Some(out);
     }

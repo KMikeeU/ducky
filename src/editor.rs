@@ -1,13 +1,11 @@
 //! The egui editor: a dark, minimal UI with big knobs (Attack, Mix) and small knobs
 //! (Recovery, Delay), an in/out waveform
-//! display, a live ducking-curve graph with a playhead, and a GR meter. Toggling PRO at
-//! the top makes the graph editable: double-click empty space to add a point,
-//! double-click a point to remove it, drag points to move them.
+//! display, a live ducking-curve graph with a playhead, and a GR meter.
 //!
 //! `apply_visuals` and `draw_frame` are public so the headless renderer in
 //! `examples/screenshot.rs` can draw the exact same UI without a window.
 
-use crate::dsp::{self, MAX_DEPTH_DB, MAX_POINTS};
+use crate::dsp::{self, MAX_DEPTH_DB};
 use crate::{
     DuckyParams, SharedFx, DEFAULT_ATTACK, DEFAULT_DELAY, DEFAULT_RECOVERY, EDITOR_H, EDITOR_W,
 };
@@ -30,39 +28,14 @@ const DIM: egui::Color32 = egui::Color32::from_rgb(126, 133, 148);
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(245, 158, 11);
 const IN_WAVE: egui::Color32 = egui::Color32::from_rgb(96, 145, 210);
 
-/// Per-session editor state (the draw closure's `T`).
-pub struct UiState {
-    pub pro: bool,
-    pub drag_point: Option<usize>,
-    /// True once the user has manually edited the curve points. Until then, pro mode keeps
-    /// the curve collapsed to two envelope points (peak + release).
-    pub custom_points: bool,
-    last_delay: f32,
-    last_attack: f32,
-    last_recovery: f32,
-}
-
-impl UiState {
-    pub fn new(pro: bool) -> Self {
-        Self {
-            pro,
-            drag_point: None,
-            custom_points: false,
-            last_delay: f32::NAN,
-            last_attack: f32::NAN,
-            last_recovery: f32::NAN,
-        }
-    }
-}
-
 pub fn spawn(params: Arc<DuckyParams>, shared: Arc<SharedFx>) -> Option<Box<dyn Editor>> {
     let egui_state = params.editor_state.clone();
     create_egui_editor(
         egui_state,
-        UiState::new(false),
+        (),
         |ctx, _state| apply_visuals(ctx),
-        move |ctx, setter, ui_state| {
-            draw_frame(ctx, &params, setter, &shared, ui_state);
+        move |ctx, setter, _state| {
+            draw_frame(ctx, &params, setter, &shared);
         },
     )
 }
@@ -90,23 +63,7 @@ pub fn draw_frame(
     params: &Arc<DuckyParams>,
     setter: &ParamSetter,
     shared: &Arc<SharedFx>,
-    ui_state: &mut UiState,
 ) {
-    // Turning the Delay, Attack or Recovery knob regenerates the dense default point set
-    // on the audio thread; mirror that here so pro mode collapses it back to two points.
-    let delay_now = params.delay.value();
-    let attack_now = params.curve.value();
-    let recovery_now = params.recovery.value();
-    if delay_now != ui_state.last_delay
-        || attack_now != ui_state.last_attack
-        || recovery_now != ui_state.last_recovery
-    {
-        ui_state.last_delay = delay_now;
-        ui_state.last_attack = attack_now;
-        ui_state.last_recovery = recovery_now;
-        ui_state.custom_points = false;
-    }
-
     // Scale the fixed-size design to fill whatever window the host actually gave us —
     // up or down (FL Studio's plugin window size differs from the reported size; a
     // smaller window would clip the UI, a larger one would leave blank space). All
@@ -125,7 +82,7 @@ pub fn draw_frame(
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE.fill(BG))
         .show(ctx, |ui| {
-            header(ui, params, setter, ui_state, k);
+            header(ui, params, setter, k);
 
             ui.add_space(k(8.0));
             let (divider, _) = ui.allocate_exact_size(
@@ -187,7 +144,7 @@ pub fn draw_frame(
                 // behind it (in phase with the envelope), plus the GR meter. Stretched
                 // to fill the remaining width and to end level with the knob column.
                 ui.vertical(|ui| {
-                    curve_panel(ui, shared, ui_state, panel_w, k(546.0), k);
+                    curve_panel(ui, shared, panel_w, k(546.0), k);
                     ui.add_space(k(10.0));
                     gr_meter(ui, shared, panel_w, k);
                 });
@@ -195,13 +152,12 @@ pub fn draw_frame(
         });
 }
 
-/// Top bar: logo on the left; PRO toggle and the rate control (halve/double buttons
-/// around a number starting at 1) on the right. `k` scales sizes to the actual window.
+/// Top bar: logo on the left; the rate control (halve/double buttons around a number
+/// starting at 1) on the right. `k` scales sizes to the actual window.
 fn header(
     ui: &mut egui::Ui,
     params: &Arc<DuckyParams>,
     setter: &ParamSetter,
-    ui_state: &mut UiState,
     k: impl Fn(f32) -> f32,
 ) {
     ui.add_space(k(14.0));
@@ -221,29 +177,6 @@ fn header(
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(k(22.0));
-
-            // PRO toggle (rightmost)
-            let (fill, txt) = if ui_state.pro {
-                (ACCENT, BG)
-            } else {
-                (egui::Color32::TRANSPARENT, DIM)
-            };
-            let pro_btn = egui::Button::new(
-                egui::RichText::new("PRO")
-                    .font(egui::FontId::proportional(k(11.0 * FONT_SCALE)))
-                    .strong()
-                    .color(txt),
-            )
-            .fill(fill)
-            .stroke(egui::Stroke::new(
-                1.0_f32,
-                if ui_state.pro { ACCENT } else { BORDER },
-            ));
-            if ui.add(pro_btn).clicked() {
-                ui_state.pro = !ui_state.pro;
-            }
-
-            ui.add_space(k(14.0));
 
             // Rate control, forced left-to-right so it reads [÷2] [1] [×2]
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -430,41 +363,18 @@ fn graph_to_screen(x: f32, env: f32, plot: egui::Rect) -> egui::Pos2 {
     )
 }
 
-fn screen_to_graph(pos: egui::Pos2, plot: egui::Rect) -> (f32, f32) {
-    let x = ((pos.x - plot.left()) / plot.width()).clamp(0.0, 0.99);
-    let y = ((pos.y - plot.top()) / plot.height()).clamp(0.0, 1.0);
-    (x, y)
-}
-
-fn hit_point(pts: &[(f32, f32)], pos: egui::Pos2, plot: egui::Rect, max_d: f32) -> Option<usize> {
-    let mut best = None;
-    let mut best_d = max_d;
-    for (i, &(x, y)) in pts.iter().enumerate() {
-        let d = (graph_to_screen(x, y, plot) - pos).length();
-        if d < best_d {
-            best_d = d;
-            best = Some(i);
-        }
-    }
-    best
-}
-
-/// The ducking-curve graph over one cycle, with a playhead. In pro mode the points are
-/// editable: double-click empty space to add, double-click a point to remove, drag to move.
+/// The ducking-curve graph over one cycle, with a playhead.
 fn curve_panel(
     ui: &mut egui::Ui,
     shared: &Arc<SharedFx>,
-    ui_state: &mut UiState,
     width: f32,
     height: f32,
     k: impl Fn(f32) -> f32 + Copy,
 ) {
-    let sense = if ui_state.pro {
-        egui::Sense::click_and_drag()
-    } else {
-        egui::Sense::hover()
-    };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), sense);
+    let (rect, _response) = ui.allocate_exact_size(
+        egui::vec2(width, height),
+        egui::Sense::hover(),
+    );
     let painter = ui.painter();
     painter.rect_filled(rect, k(10.0), INSET);
     painter.rect_stroke(
@@ -560,29 +470,6 @@ fn curve_panel(
         );
     }
 
-    // In pro mode an untouched curve is described by just two envelope points: the peak
-    // at the cycle start and a release point where the envelope has decayed to ~2%,
-    // so the recovery ("back-up") edge is sharp but still smooth.
-    if ui_state.pro && !ui_state.custom_points {
-        let mut guard = shared.points.lock().unwrap();
-        if guard.len() > 2 {
-            let y0 = dsp::envelope_from_points(0.0, &guard);
-            let mut x1 = 0.5_f32;
-            let mut y1 = dsp::envelope_from_points(0.5, &guard);
-            let mut x = 0.02_f32;
-            while x < 0.95 {
-                let e = dsp::envelope_from_points(x, &guard);
-                if e <= 0.02 {
-                    x1 = x;
-                    y1 = e;
-                    break;
-                }
-                x += 0.01;
-            }
-            *guard = vec![(0.0, y0), (x1, y1)];
-        }
-    }
-
     // The curve itself, sampled from the current points.
     let pts = shared.points.lock().unwrap().clone();
     let n = 160;
@@ -604,88 +491,20 @@ fn curve_panel(
         egui::Stroke::new(1.5_f32, TEXT.linear_multiply(0.55)),
     );
 
-    // Pro-mode point editing.
-    if ui_state.pro {
-        for (i, &(px, py)) in pts.iter().enumerate() {
-            let p = graph_to_screen(px, py, plot);
-            let active = ui_state.drag_point == Some(i);
-            painter.circle_filled(p, k(5.0), if active { TEXT } else { ACCENT });
-            painter.circle_stroke(p, k(5.0), egui::Stroke::new(1.0_f32, BG));
-        }
-
-        let pos = response.interact_pointer_pos();
-        if response.double_clicked() {
-            if let Some(pos) = pos {
-                let mut guard = shared.points.lock().unwrap();
-                if let Some(idx) = hit_point(&guard, pos, plot, k(12.0)) {
-                    if guard.len() > 2 {
-                        guard.remove(idx);
-                        ui_state.custom_points = true;
-                    }
-                } else if guard.len() < MAX_POINTS {
-                    let (x, y) = screen_to_graph(pos, plot);
-                    let at = guard.iter().position(|&(px, _)| px > x).unwrap_or(guard.len());
-                    guard.insert(at, (x, y));
-                    ui_state.custom_points = true;
-                }
-            }
-        }
-        if response.drag_started() {
-            if let Some(pos) = pos {
-                ui_state.drag_point = hit_point(&pts, pos, plot, k(12.0));
-            }
-        }
-        if response.dragged() {
-            if let (Some(idx), Some(pos)) = (ui_state.drag_point, pos) {
-                let (x, y) = screen_to_graph(pos, plot);
-                let mut guard = shared.points.lock().unwrap();
-                let prev_x = if idx > 0 { Some(guard[idx - 1].0) } else { None };
-                let next_x = if idx + 1 < guard.len() {
-                    Some(guard[idx + 1].0)
-                } else {
-                    None
-                };
-                if let Some(p) = guard.get_mut(idx) {
-                    let eps = 0.01;
-                    let mut x = x.clamp(0.0, 0.99);
-                    if let Some(px) = prev_x {
-                        x = x.max(px + eps);
-                    }
-                    if let Some(nx) = next_x {
-                        x = x.min(nx - eps);
-                    }
-                    *p = (x, y);
-                    ui_state.custom_points = true;
-                }
-            }
-        }
-        if response.drag_stopped() {
-            ui_state.drag_point = None;
-        }
-
-        painter.text(
-            egui::pos2(plot.left(), rect.bottom() - k(17.0)),
-            egui::Align2::LEFT_TOP,
-            "dbl-click: add/remove \u{00b7} drag: move",
-            label_font.clone(),
-            DIM,
-        );
-    } else {
-        painter.text(
-            egui::pos2(plot.left(), rect.bottom() - k(17.0)),
-            egui::Align2::LEFT_TOP,
-            "one cycle",
-            label_font.clone(),
-            DIM,
-        );
-        painter.text(
-            egui::pos2(plot.right(), rect.bottom() - k(17.0)),
-            egui::Align2::RIGHT_TOP,
-            "gain (dB)",
-            label_font,
-            DIM,
-        );
-    }
+    painter.text(
+        egui::pos2(plot.left(), rect.bottom() - k(17.0)),
+        egui::Align2::LEFT_TOP,
+        "one cycle",
+        label_font.clone(),
+        DIM,
+    );
+    painter.text(
+        egui::pos2(plot.right(), rect.bottom() - k(17.0)),
+        egui::Align2::RIGHT_TOP,
+        "gain (dB)",
+        label_font,
+        DIM,
+    );
 }
 
 /// Horizontal gain-reduction meter driven by the value shared from the audio thread.

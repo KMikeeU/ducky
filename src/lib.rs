@@ -1,8 +1,8 @@
 //! Ducky — a CLAP ducking plugin like Kickstart, but driven by an internal
-//! tempo-synced envelope instead of a sidechain. The envelope is an editable
-//! point curve (see the editor's pro mode); `delay`, `attack` and `recovery`
-//! regenerate the default duck shape, `mix` is the dry/wet control and `rate`
-//! sets the cycle length in beats (2^exp).
+//! tempo-synced envelope instead of a sidechain. `delay`, `attack` and
+//! `recovery` shape the default duck envelope shown live in the editor,
+//! `mix` is the dry/wet control and `rate` sets the cycle length in beats
+//! (2^exp).
 
 pub mod dsp;
 pub mod editor;
@@ -303,8 +303,7 @@ impl Plugin for Ducky {
         }
 
         // A change to the delay, attack or recovery parameters regenerates the default
-        // point set. (Editing points directly in the editor's pro mode does not touch
-        // the parameters.)
+        // point set shown in the editor.
         let delay_plain = self.params.delay.value();
         let attack_plain = self.params.curve.value();
         let recovery_plain = self.params.recovery.value();
