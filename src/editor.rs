@@ -383,7 +383,6 @@ fn curve_panel(
         egui::StrokeKind::Inside,
     );
 
-    let label_font = egui::FontId::proportional(k(9.0 * FONT_SCALE));
     let plot = egui::Rect::from_min_size(
         egui::pos2(rect.left() + k(10.0), rect.top() + k(10.0)),
         egui::vec2(
@@ -420,14 +419,19 @@ fn curve_panel(
             egui::Stroke::new(1.0_f32, ACCENT.linear_multiply(0.5)),
         ));
     }
+    // Paused indicator: a pause symbol (two bars) in the top-left of the visualizer.
     if !shared.playing.load(Ordering::Relaxed) {
-        painter.text(
-            egui::pos2(rect.right() - k(8.0), rect.bottom() - k(6.0)),
-            egui::Align2::RIGHT_BOTTOM,
-            "paused",
-            label_font.clone(),
-            DIM,
-        );
+        let bar_w = k(3.0);
+        let bar_h = k(11.0);
+        let gap = k(2.5);
+        let top_left = egui::pos2(plot.left() + k(2.0), rect.top() + k(6.0));
+        for i in 0..2 {
+            let bar = egui::Rect::from_min_size(
+                top_left + egui::vec2((bar_w + gap) * i as f32, 0.0),
+                egui::vec2(bar_w, bar_h),
+            );
+            painter.rect_filled(bar, 0.0, DIM);
+        }
     }
 
     // Beat ticks (quarters of the cycle).
