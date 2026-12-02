@@ -74,6 +74,13 @@ impl WaveRing {
             })
             .collect()
     }
+
+    /// Drop all recorded samples (used when resuming from pause, so the graph refills
+    /// from the current cycle instead of showing pre-pause and post-pause traces at once).
+    pub fn clear(&mut self) {
+        self.write = 0;
+        self.count = 0;
+    }
 }
 
 /// State shared between the audio thread and the editor.
@@ -113,6 +120,14 @@ pub struct Ducky {
     wave_next_x: f32,
     /// The cycle (integer part of `cycle_pos`) the waveform grid was last reset for.
     wave_cycle: f64,
+    /// Display-phase offset of the waveform grid: samples are stored at `(t - wave_t0)
+    /// mod 1`. Set to the resume point when playback resumes from pause, so the trace
+    /// fills from the left edge of the graph immediately; reset to 0 at the next cycle
+    /// wrap to re-align with the beat.
+    wave_t0: f32,
+    /// Whether the transport was playing in the previous buffer, to detect a resume
+    /// from pause (the waveform ring is cleared on that edge).
+    was_playing: bool,
 }
 
 #[derive(Params)]
@@ -172,6 +187,8 @@ impl Default for Ducky {
             last_recovery: f32::NAN,
             wave_next_x: 0.0,
             wave_cycle: 0.0,
+            wave_t0: 0.0,
+            was_playing: false,
         }
     }
 }
@@ -276,6 +293,8 @@ impl Plugin for Ducky {
         self.gain_state = 1.0;
         self.wave_next_x = 0.0;
         self.wave_cycle = 0.0;
+        self.wave_t0 = 0.0;
+        self.was_playing = false;
     }
 
     fn process(
@@ -329,7 +348,19 @@ impl Plugin for Ducky {
         if editor_open {
             self.shared.playing.store(playing, Ordering::Relaxed);
         }
-        // The visualization (playhead, GR meter, waveform) freezes while the DAW is paused.
+        // Resuming from pause: drop the pre-pause waveform so the graph doesn't show the
+        // old and new traces overlapping, and rebase the display grid to the resume point
+        // so the trace fills from the left edge of the graph immediately instead of
+        // leaving the beginning blank until the next cycle wrap. The grid re-aligns to
+        // the true beat phase at the next wrap.
+        if playing && !self.was_playing {
+            self.shared.wave.lock().unwrap().clear();
+            self.wave_t0 = self.phase;
+            self.wave_next_x = self.phase;
+            self.wave_cycle = self.cycle_pos.floor();
+        }
+        self.was_playing = playing;
+        // The visualization (playhead, waveform) freezes while the DAW is paused.
         let visuals = editor_open && playing;
 
         for channel_samples in buffer.iter_samples() {
@@ -360,21 +391,32 @@ impl Plugin for Ducky {
                 // backward step in the wrapped phase: the phase is resynced from the
                 // host every buffer and can land slightly behind the accumulated value
                 // without a cycle actually wrapping, which would restart the grid
-                // mid-cycle and shift the displayed waveform. Each sample is stored
-                // with its true phase, so the display stays beat-aligned regardless.
+                // mid-cycle and shift the displayed waveform. Samples are stored with
+                // their display phase (true phase minus wave_t0), so the display is
+                // beat-aligned and, after a resume, fills from the left edge at once.
                 let cycle = self.cycle_pos.floor();
                 if cycle != self.wave_cycle {
                     self.wave_cycle = cycle;
-                    self.wave_next_x = 0.0; // cycle wrapped
+                    // Normal wrap: t is just past 0, so start the grid at 0 and the first
+                    // sample of the cycle sits at phase 0 (the left edge). A large jump
+                    // (e.g. the DAW reset to a cue point while paused) would leave t far
+                    // from 0 and burst-fill the ring with same-phase samples, so start
+                    // the grid at the current phase instead. Either way the display
+                    // phase re-aligns to the true beat here.
+                    self.wave_next_x = if t < 0.5 { 0.0 } else { t };
+                    self.wave_t0 = 0.0;
                 }
                 let mut guard = 0;
                 while t >= self.wave_next_x && guard < WAVE_CAP {
                     let avg = in_sum / n_ch;
+                    // Store the display phase (true phase rebased by wave_t0), so after
+                    // a resume the trace fills from the left edge immediately.
+                    let disp_t = (t - self.wave_t0).rem_euclid(1.0);
                     self.shared
                         .wave
                         .lock()
                         .unwrap()
-                        .push((t, avg, avg * g));
+                        .push((disp_t, avg, avg * g));
                     self.wave_next_x += 1.0 / WAVE_CAP as f32;
                     guard += 1;
                 }
@@ -410,3 +452,22 @@ impl ClapPlugin for Ducky {
 }
 
 nih_export_clap!(Ducky);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wave_ring_clear_empties_the_snapshot() {
+        let mut ring = WaveRing::new();
+        for i in 0..10 {
+            ring.push((i as f32 / 10.0, 0.5, 0.25));
+        }
+        assert_eq!(ring.snapshot().len(), 10);
+        ring.clear();
+        assert!(ring.snapshot().is_empty());
+        // Still usable after a clear.
+        ring.push((0.0, 1.0, 0.5));
+        assert_eq!(ring.snapshot(), vec![(0.0, 1.0, 0.5)]);
+    }
+}
