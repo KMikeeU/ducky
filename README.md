@@ -1,3 +1,5 @@
+[![GenAI: Vibe Coded](https://git.xn--k-0fa.se/mikee/ai-badges/raw/branch/main/assets/6-vibe-coded.svg)](https://git.xn--k-0fa.se/mikee/ai-badges)
+
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
 # Ducky
