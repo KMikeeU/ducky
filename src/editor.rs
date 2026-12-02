@@ -151,7 +151,7 @@ pub fn draw_frame(
 }
 
 /// Top bar: logo on the left; the rate control (halve/double buttons around a number
-/// starting at 1) on the right. `k` scales sizes to the actual window.
+/// starting at 1) at the top right. `k` scales sizes to the actual window.
 fn header(
     ui: &mut egui::Ui,
     params: &Arc<DuckyParams>,
@@ -168,27 +168,33 @@ fn header(
                 .color(TEXT),
         );
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(k(22.0));
-
-            // Rate control, forced left-to-right so it reads [÷2] [1] [×2]
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        // Claim the full remaining header width and right-align the rate control in it
+        // (a plain with_layout child sizes itself to its content, which leaves the
+        // control next to the logo on the left instead of at the right edge). In a
+        // right-to-left layout the first widget added sits at the right edge, so the
+        // [÷2] [1] [×2] control is added in reverse visual order.
+        let remaining = ui.available_rect_before_wrap();
+        ui.allocate_ui_with_layout(
+            remaining.size(),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                ui.add_space(k(22.0));
                 let exp = params.rate.value();
-                if small_button(ui, "\u{00f7}2", &k).clicked() && exp > -3 {
-                    // ÷2: halve the rate
-                    set_int_param(setter, &params.rate, exp - 1);
+                if small_button(ui, "\u{00d7}2", &k).clicked() && exp < 3 {
+                    // ×2: double the rate
+                    set_int_param(setter, &params.rate, exp + 1);
                 }
                 ui.label(
                     egui::RichText::new(dsp::rate_label(exp))
                         .font(egui::FontId::monospace(k(15.0 * FONT_SCALE)))
                         .color(TEXT),
                 );
-                if small_button(ui, "\u{00d7}2", &k).clicked() && exp < 3 {
-                    // ×2: double the rate
-                    set_int_param(setter, &params.rate, exp + 1);
+                if small_button(ui, "\u{00f7}2", &k).clicked() && exp > -3 {
+                    // ÷2: halve the rate
+                    set_int_param(setter, &params.rate, exp - 1);
                 }
-            });
-        });
+            },
+        );
     });
 }
 
@@ -367,6 +373,7 @@ fn curve_panel(
         egui::vec2(width, height),
         egui::Sense::hover(),
     );
+
     let painter = ui.painter();
     painter.rect_filled(rect, k(10.0), INSET);
     painter.rect_stroke(
